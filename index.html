@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mythical Character Battle Hub</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Firebase Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, setPersistence, browserSessionPersistence } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, query, limit, getDocs, updateDoc, writeBatch, runTransaction, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Expose Firebase functions to the global scope for the main script
+        window.firebase = { 
+            initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, 
+            getFirestore, doc, setDoc, onSnapshot, collection, query, limit, getDocs, 
+            updateDoc, writeBatch, runTransaction, getDoc, setPersistence, browserSessionPersistence 
+        };
+    </script>
+    <style>
+        /* Custom styles for the wheel pointer and main container */
+        #wheelCanvas {
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            transition: transform 4s cubic-bezier(0.25, 0.1, 0.25, 1);
+        }
+        .pointer {
+            position: absolute;
+            top: -10px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 0;
+            height: 0;
+            border-left: 10px solid transparent;
+            border-right: 10px solid transparent;
+            border-bottom: 20px solid #FCD34D; /* Yellow-500 */
+            z-index: 10;
+            filter: drop-shadow(0 4px 3px rgba(0, 0, 0, 0.2));
+        }
+        .leaderboard-item:nth-child(1) { background-color: #fcd34d; }
+        .leaderboard-item:nth-child(2) { background-color: #d1d5db; }
+        .leaderboard-item:nth-child(3) { background-color: #fca5a5; }
+    </style>
+    <script type="module">
+        // Global Firebase variables will be initialized here
+        let app, db, auth;
+        let userId = null;
+        let isAuthReady = false;
+        
+        const STAT_KEYS = ['pace', 'strength', 'stamina']; // Only stats contribute to rating
+        const ATTRIBUTE_KEYS = ['race', 'ability', 'pet', 'weapon'];
+        
+        // Firestore path helpers
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const PUBLIC_CARDS_COLLECTION = `artifacts/${appId}/public/data/public_cards`;
+        
+        // --- GAME DATA AND CONFIGURATION (EXPANDED) ---
+        
+        const BASE_COLORS = [
+            "#EF4444", "#F97316", "#FACC15", "#34D399", "#10B981", "#06B6D4", "#3B82F6", "#6366F1", 
+            "#8B5CF6", "#EC4899", "#F472B6", "#A855F7", "#7C3AED", "#1E40AF", "#059669", "#D97706",
+            "#BE1855", "#475569", "#78716C", "#94A3B8", "#14B8A6", "#84CC16", "#2563EB", "#C084FC"
+        ];
+
+        const STEPS = [
+            { 
+                id: 1, key: 'race', title: '1. Spin Your Race', 
+                options: ["Human", "Elf", "Dwarf", "Orc", "Gnome", "Goblin", "Merfolk", "Vampire", "Angel", "Demon", "Satyr", "Harpy", "Centaur", "Minotaur", "Kitsune (Fox)", "Naga (Serpent)", "Werewolf", "Troll", "Sprite", "Siren", "Dryad", "Kobold", "Jotun (Giant)", "Shade (Ghost)", "Golem (Stone)", "Sphinx", "Chimera", "Basilisk", "Rakshasa", "Kenku (Birdfolk)", "Lizardfolk", "Aetherborn" ], 
+                colors: BASE_COLORS 
+            },
+            { 
+                id: 2, key: 'pace', title: '2. Determine Pace (Speed)', 
+                options: [ "None (0)", "Minimal (1)", "Slow (3)", "Steady (5)", "Average (8)", "Fast (12)", "Quick (16)", "Lightning (20)", "Blur (25)", "Warp Speed (30)", "Crawling (1)", "Normal (5)", "Hasty (10)", "Swift (15)", "Rocket (20)", "Zippy (8)", "Sluggish (2)", "Runner (12)", "Gale Force (18)", "Teleporting (30)" ], 
+                colors: BASE_COLORS 
+            },
+            { 
+                id: 3, key: 'strength', title: '3. Determine Strength (Power)', 
+                options: [ "None (0)", "Fragile (1)", "Weak (3)", "Solid (5)", "Husky (8)", "Powerful (12)", "Brute (16)", "Titan (20)", "Godly (25)", "Colossus (30)", "Feeble (1)", "Average (5)", "Mighty (10)", "Invincible (15)", "Wimpy (3)", "Strongman (12)", "Berserk (18)", "Crushing (22)", "Unstoppable (28)", "Hulk (25)" ], 
+                colors: BASE_COLORS 
+            },
+            { 
+                id: 4, key: 'stamina', title: '4. Determine Stamina (Endurance)', 
+                options: [ "None (0)", "Exhausted (1)", "Low (3)", "Decent (5)", "Marathon (8)", "High (12)", "Unbreakable (16)", "Endless (20)", "Celestial (25)", "Immortal (30)", "Tired (1)", "Fair (5)", "Vigorous (10)", "Iron Will (15)", "Fresh (8)", "Eternal (20)", "Durable (12)", "Worn Out (3)", "Resilient (18)", "Tough (25)" ], 
+                colors: BASE_COLORS 
+            },
+            { 
+                id: 5, key: 'ability', title: '5. Special Ability', 
+                options: [ "None", "Fireball", "Teleport", "Healing Aura", "Invisibility", "Berserk", "Flight", "Shadow Blink", "Earth Wall", "Time Stop (Limited)", "Charm", "Mind Read", "Acid Spray", "Life Drain", "Illusions", "Weather Control", "Stone Skin", "Clone Self", "Gravity Well", "Thunder Clap", "Soul Steal", "Phasing", "Venom Strike", "Portal Creation", "Kinetic Shield", "Mana Burn", "Barrier Spell", "Super Speed", "Water Breathing", "Hypnosis", "Shapeshifting" ], 
+                colors: BASE_COLORS 
+            },
+            { 
+                id: 6, key: 'pet', title: '6. Mythical Pet', 
+                options: [ "None", "Phoenix", "Dragon", "Griffin", "Wyvern", "Unicorn", "Gargoyle", "Cerberus (3-Head Dog)", "Hippogriff", "Kraken (Mini)", "Manticore", "Thunderbird", "Fae Dragon", "Animated Armor", "Ironclad Beetle", "Celestial Cat", "Shadow Wolf", "Djinn", "Roc (Giant Bird)", "Leviathan (Pocket)", "Nightmare (Horse)", "Cockatrice", "Qilin", "Pegasus", "Kitsune Fox", "Beholder (Small)", "Mimic (Chest)", "Slime Companion", "Will-o'-Wisp", "Hydra (Juvenile)" ], 
+                colors: BASE_COLORS 
+            },
+            { 
+                id: 7, key: 'weapon', title: '7. Special Weapon', 
+                options: [ "None", "Sword of Destiny", "Axe of Chaos", "Wand of Ages", "Bow of Stars", "Shield of Truth", "Cursed Scythe", "Sunstone Blade", "Frost Hammer", "Chain Whip of Agony", "Scepter of Command", "Dagger of Endless Sleep", "Poisoned Throwing Stars", "Elemental Gauntlets", "Singing Blade", "War Horn of Fear", "Mirror Shield", "Staff of the Wild", "Crystal Orb", "Crossbow of Precision", "Void Spear", "Chronos Stopwatch", "Holy Greaves", "Rune Javelin", "Soulbinder Chain", "Plasma Pistol", "Vibranium Claws", "The Kraken's Harpoon", "Net of Entanglement", "Boots of Leaping" ], 
+                colors: BASE_COLORS 
+            },
+        ];
+
+        let gameState = 'loading'; // 'loading', 'creation', 'card_view', 'hub', 'battle'
+        let currentStepIndex = 0;
+        let character = {};
+        let playerCard = null; // The character the user just generated
+        let savedChampion = null; // The user's highest rated card saved to the DB
+        let opponent = null; // The card being fought (Bot or User)
+        let opponentId = null; // ID of the opponent (or 'bot')
+        let rotation = 0;
+        let isSpinning = false;
+        let leaderboard = [];
+
+        // Canvas dimensions
+        const WHEEL_SIZE = 300;
+        const centerX = WHEEL_SIZE / 2;
+        const centerY = WHEEL_SIZE / 2;
+        const radius = centerX * 0.95;
+
+        // --- FIREBASE INITIALIZATION AND REAL-TIME LISTENERS ---
+
+        const setupFirebase = async () => {
+            try {
+                const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+                app = firebase.initializeApp(firebaseConfig);
+                db = firebase.getFirestore(app);
+                auth = firebase.getAuth(app);
+                
+                // Persist authentication for better user experience
+                await firebase.setPersistence(auth, firebase.browserSessionPersistence);
+
+                firebase.onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                    } else {
+                        // Sign in anonymously if no custom token is provided
+                        const token = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+                        if (token) {
+                            await firebase.signInWithCustomToken(auth, token);
+                            userId = auth.currentUser.uid;
+                        } else {
+                            const anonUser = await firebase.signInAnonymously(auth);
+                            userId = anonUser.user.uid;
+                        }
+                    }
+                    isAuthReady = true;
+                    console.log(`[Firebase] Auth Ready. User ID: ${userId}`);
+                    startRealtimeListeners();
+                    if (gameState === 'loading') {
+                        gameState = 'creation';
+                        updateUI();
+                    }
+                });
+
+            } catch (error) {
+                console.error("Firebase setup error:", error);
+                // Fallback to local game if Firebase fails
+                isAuthReady = true; 
+                userId = crypto.randomUUID(); 
+                gameState = 'creation';
+                updateUI();
+            }
+        };
+
+        const startRealtimeListeners = () => {
+            if (!isAuthReady || !db) return;
+
+            // 1. Listen for the entire Public Leaderboard
+            const q = firebase.query(firebase.collection(db, PUBLIC_CARDS_COLLECTION));
+            firebase.onSnapshot(q, (snapshot) => {
+                leaderboard = [];
+                snapshot.forEach((doc) => {
+                    const data = doc.data();
+                    // Exclude the current user's card from the general list for a moment, 
+                    // but we still need it for the full leaderboard view.
+                    leaderboard.push({ ...data, id: doc.id }); 
+                });
+                // Sort by rating (descending)
+                leaderboard.sort((a, b) => b.rating - a.rating);
+                
+                // Extract the user's best champion from the leaderboard list
+                savedChampion = leaderboard.find(card => card.id === userId) || null;
+                
+                console.log(`[Firestore] Leaderboard updated. Total cards: ${leaderboard.length}`);
+                
+                // If we are in the hub, refresh the view
+                if (gameState === 'hub') {
+                    updateUI();
+                }
+            }, (error) => {
+                console.error("Error fetching leaderboard:", error);
+            });
+        };
+
+        /**
+         * Saves or updates the user's generated card to the public Firestore collection
+         * if its rating is higher than their previously saved champion.
+         */
+        const saveChampion = async (card) => {
+            if (!db || !userId) return;
+
+            // Check if the new card is better than the saved champion
+            if (savedChampion && card.rating <= savedChampion.rating) {
+                console.log("New card is not better than saved champion. Skipping save.");
+                return;
+            }
+
+            const cardRef = firebase.doc(db, PUBLIC_CARDS_COLLECTION, userId);
+            
+            const dataToSave = {
+                id: userId,
+                rating: card.rating,
+                timestamp: Date.now(),
+                ...card 
+            };
+            
+            try {
+                await firebase.setDoc(cardRef, dataToSave);
+                console.log("Champion saved/updated successfully:", card.race, card.rating);
+                
+                // Update local saved champion state
+                savedChampion = dataToSave;
+            } catch (e) {
+                console.error("Error saving document: ", e);
+                showCustomMessage("Error saving champion to server.", 'error');
+            }
+        };
+
+
+        // --- UTILITY AND GAME LOGIC FUNCTIONS ---
+
+        const toRadians = (angleInDegrees) => angleInDegrees * (Math.PI / 180);
+        
+        // Easing function for realistic slow-down
+        const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+
+        const getStatValue = (option) => {
+            const match = option.match(/\((\d+)\)/);
+            return match ? parseInt(match[1], 10) : 0;
+        };
+
+        const calculateRating = (char) => {
+            // Only STAT_KEYS contribute to the numerical rating
+            return STAT_KEYS.reduce((sum, key) => sum + getStatValue(char[key] || "0"), 0);
+        };
+
+        /**
+         * Generates a random Bot card with a random rating between 20 and 70 (mid-range).
+         */
+        const generateBotOpponent = () => {
+            const randomSpin = (step) => step.options[Math.floor(Math.random() * step.options.length)];
+
+            let botData = {};
+            let targetRating = Math.floor(Math.random() * (70 - 20 + 1)) + 20; // 20 to 70
+            let currentRating = 0;
+
+            // Step 1: Generate attributes randomly
+            ATTRIBUTE_KEYS.forEach(key => {
+                botData[key] = randomSpin(STEPS.find(s => s.key === key));
+            });
+
+            // Step 2: Distribute the target rating across stats
+            let statOptions = STEPS.filter(s => STAT_KEYS.includes(s.key));
+            let maxStatValue = getStatValue(statOptions[0].options[statOptions[0].options.length - 1]); // Max 30
+            let statKeys = STAT_KEYS;
+            
+            // Initial distribution (must be at least 1)
+            let paceVal = Math.max(1, Math.floor(targetRating / 3));
+            let strengthVal = Math.max(1, Math.floor(targetRating / 3));
+            let staminaVal = Math.max(1, targetRating - paceVal - strengthVal);
+            
+            // Function to find the option string for a given stat value
+            const findOptionByValue = (key, value) => {
+                const step = STEPS.find(s => s.key === key);
+                // Sort options to find the closest match without going over
+                const sortedOptions = step.options
+                    .map(opt => ({ name: opt, value: getStatValue(opt) }))
+                    .filter(opt => opt.value <= value)
+                    .sort((a, b) => b.value - a.value);
+                
+                return sortedOptions.length > 0 ? sortedOptions[0].name : "Minimal (1)";
+            };
+
+            botData.pace = findOptionByValue('pace', paceVal);
+            botData.strength = findOptionByValue('strength', strengthVal);
+            botData.stamina = findOptionByValue('stamina', staminaVal);
+
+            // Recalculate true rating
+            botData.rating = calculateRating(botData);
+            
+            // Fallback for visual attributes
+            botData.race = randomSpin(STEPS.find(s => s.key === 'race'));
+            botData.ability = randomSpin(STEPS.find(s => s.key === 'ability'));
+            botData.pet = randomSpin(STEPS.find(s => s.key === 'pet'));
+            botData.weapon = randomSpin(STEPS.find(s => s.key === 'weapon'));
+
+
+            console.log(`Bot generated with target rating ${targetRating}, true rating ${botData.rating}`);
+            return botData;
+        };
+
+
+        // --- CANVAS DRAWING FUNCTIONS ---
+
+        const drawWheel = () => {
+            const canvas = document.getElementById('wheelCanvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, WHEEL_SIZE, WHEEL_SIZE);
+            
+            const step = STEPS[currentStepIndex];
+            const options = step.options;
+            const colors = step.colors;
+            const numSegments = options.length;
+            const arc = toRadians(360 / numSegments);
+
+            ctx.save();
+            ctx.translate(centerX, centerY);
+            ctx.rotate(toRadians(rotation));
+
+            for (let i = 0; i < numSegments; i++) {
+                const startAngle = i * arc;
+                const endAngle = (i + 1) * arc;
+
+                // 1. Draw the Segment Arc
+                ctx.beginPath();
+                ctx.moveTo(0, 0);
+                ctx.arc(0, 0, radius, startAngle, endAngle);
+                ctx.closePath();
+                
+                ctx.fillStyle = colors[i % colors.length] || "#94a3b8";
+                ctx.fill();
+                ctx.strokeStyle = '#374151'; 
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // 2. Draw the Prize Text
+                ctx.save();
+                const textAngle = startAngle + arc / 2;
+                ctx.rotate(textAngle);
+
+                ctx.fillStyle = '#ffffff'; 
+                ctx.font = 'bold 9px Inter'; 
+                ctx.textAlign = 'right';
+                ctx.textBaseline = 'middle';
+
+                const text = options[i];
+                const maxTextWidth = radius * 0.7; 
+
+                ctx.fillText(text, radius * 0.9, 0, maxTextWidth);
+                ctx.restore();
+            }
+            ctx.restore();
+        };
+
+        // --- GAME FLOW HANDLERS ---
+
+        const handleSpin = () => {
+            if (isSpinning) return;
+
+            isSpinning = true;
+            const spinButton = document.getElementById('spinButton');
+            spinButton.disabled = true;
+            spinButton.textContent = 'Spinning...';
+            spinButton.classList.replace('bg-red-600', 'bg-gray-400');
+            spinButton.classList.replace('hover:bg-red-700', 'hover:bg-gray-400');
+
+            const minTurns = 6;
+            const maxTurns = 10;
+            const randomStopAngle = Math.floor(Math.random() * 360); 
+            const totalRotation = (Math.random() * (maxTurns - minTurns) + minTurns) * 360 + randomStopAngle;
+            const duration = 4000; 
+            let startTime = null;
+            let lastRotation = rotation;
+
+            const animate = (timestamp) => {
+                if (!startTime) startTime = timestamp;
+                const elapsed = timestamp - startTime;
+                const progress = Math.min(elapsed / duration, 1); 
+                const easedProgress = easeOutCubic(progress);
+
+                const currentAngle = lastRotation + easedProgress * totalRotation;
+                rotation = currentAngle % 360;
+                drawWheel();
+
+                if (progress < 1) {
+                    requestAnimationFrame(animate);
+                } else {
+                    isSpinning = false;
+                    
+                    const step = STEPS[currentStepIndex];
+                    const numSegments = step.options.length;
+                    const segmentSize = 360 / numSegments;
+                    
+                    const totalAngle = currentAngle + 90; 
+                    const normalizedTotal = (360 - (totalAngle % 360)) % 360; 
+                    let winningIndex = Math.floor(normalizedTotal / segmentSize);
+                    
+                    winningIndex = (numSegments - 1) - winningIndex;
+                    winningIndex = Math.max(0, Math.min(winningIndex, numSegments - 1));
+
+                    handleSpinEnd(step.options[winningIndex]);
+                }
+            };
+
+            requestAnimationFrame(animate);
+        };
+
+        const handleSpinEnd = (result) => {
+            const step = STEPS[currentStepIndex];
+
+            character[step.key] = result;
+            currentStepIndex++;
+
+            if (currentStepIndex < STEPS.length) {
+                updateUI();
+            } else {
+                playerCard = { ...character, rating: calculateRating(character) };
+                
+                // Save the card immediately if it's the user's best
+                saveChampion(playerCard); 
+
+                gameState = 'card_view';
+                updateUI();
+            }
+            
+            const spinButton = document.getElementById('spinButton');
+            if (spinButton) {
+                spinButton.disabled = false;
+                spinButton.textContent = 'Spin for Attribute';
+                spinButton.classList.replace('bg-gray-400', 'bg-red-600');
+                spinButton.classList.replace('hover:bg-gray-400', 'hover:bg-red-700');
+            }
+        };
+
+        const goToHub = () => {
+            gameState = 'hub';
+            updateUI();
+        };
+
+        const challengeOpponent = (card, id) => {
+            opponent = card;
+            opponentId = id;
+            gameState = 'battle';
+            updateUI();
+        };
+
+        const challengeBot = () => {
+            const botCard = generateBotOpponent();
+            challengeOpponent(botCard, 'bot');
+        };
+
+        const resetCreation = () => {
+            gameState = 'creation';
+            currentStepIndex = 0;
+            character = {};
+            playerCard = null;
+            opponent = null;
+            opponentId = null;
+            rotation = 0;
+            isSpinning = false;
+            updateUI();
+        };
+
+        const resetGame = () => {
+            resetCreation();
+            gameState = 'hub';
+            updateUI();
+        };
+
+        // --- RENDER FUNCTIONS (HTML Generation) ---
+
+        const showCustomMessage = (message, type = 'info') => {
+            const container = document.getElementById('appContainer');
+            const colorClass = type === 'error' ? 'bg-red-100 text-red-800 border-red-400' : 'bg-green-100 text-green-800 border-green-400';
+            
+            const messageBox = document.createElement('div');
+            messageBox.className = `fixed top-4 right-4 p-4 rounded-xl border-l-4 shadow-lg z-50 transition-transform duration-300 transform translate-y-0 ${colorClass}`;
+            messageBox.textContent = message;
+            
+            container.appendChild(messageBox);
+
+            setTimeout(() => {
+                messageBox.classList.add('translate-y-[-100px]', 'opacity-0');
+                messageBox.addEventListener('transitionend', () => messageBox.remove());
+            }, 3000);
+        };
+
+        const renderCharacterCard = (char, isOpponent = false) => {
+            const powerRating = char.rating || 0;
+            const headerColor = isOpponent ? 'bg-indigo-600' : 'bg-red-600';
+            const borderColor = isOpponent ? 'border-indigo-400' : 'border-red-400';
+            const title = isOpponent ? (char.id === 'bot' ? "Bot Opponent Card" : "Player Challenge Card") : "Your Champion Card";
+            const ownerId = char.id || '';
+            const isSavedChampion = ownerId === userId && savedChampion && char.rating === savedChampion.rating;
+
+            let statsHtml = [...STAT_KEYS, ...ATTRIBUTE_KEYS].map(key => `
+                <div class="flex justify-between items-start text-sm">
+                    <span class="font-semibold capitalize text-gray-500">${key.replace('pace', 'Pace').replace('strength', 'Strength').replace('stamina', 'Stamina').replace('ability', 'Special Ability').replace('pet', 'Mythical Pet').replace('weapon', 'Special Weapon')}:</span>
+                    <span class="text-right font-medium text-gray-800 max-w-[60%]">${char[key] || 'N/A'}</span>
+                </div>
+            `).join('');
+            
+            let ratingClass;
+            if (powerRating >= 60) {
+                ratingClass = 'bg-yellow-500 text-gray-900';
+            } else if (powerRating >= 40) {
+                ratingClass = 'bg-red-600';
+            } else if (powerRating >= 20) {
+                ratingClass = 'bg-green-600';
+            } else {
+                ratingClass = 'bg-gray-500';
+            }
+
+            return `
+                <div class="w-full max-w-sm rounded-xl overflow-hidden shadow-2xl my-4 border-4 ${borderColor} bg-white transition-all duration-500 ${isSavedChampion ? 'ring-4 ring-yellow-400' : ''}">
+                    <div class="p-4 text-white text-center ${headerColor}">
+                        <h3 class="text-xl font-extrabold uppercase tracking-widest">${title}</h3>
+                    </div>
+                    
+                    <div class="p-6">
+                        <!-- Race & Rating -->
+                        <div class="mb-4 pb-4 border-b border-gray-200">
+                            <h4 class="text-3xl font-black text-gray-800 mb-1">${char.race || 'Unknown'}</h4>
+                            <div class="flex items-center justify-between mt-3">
+                                <span class="text-xl font-semibold text-gray-600">Power Rating:</span>
+                                <span class="text-3xl font-black rounded-full px-4 py-1 text-white ${ratingClass}">
+                                    ${powerRating}
+                                </span>
+                            </div>
+                            <p class="text-xs mt-2 truncate text-gray-500">ID: ${ownerId}</p>
+                        </div>
+
+                        <!-- Attributes List -->
+                        <div class="space-y-3">
+                            ${statsHtml}
+                        </div>
+                    </div>
+                </div>
+            `;
+        };
+
+        const renderBattleArena = () => {
+            const player = playerCard || savedChampion;
+
+            if (!player || !opponent) {
+                 return `<div class="text-center text-red-500">Error: Missing champion or opponent card.</div><div class="mt-4"><button onclick="resetGame()" class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-xl text-lg shadow-lg transition duration-150">Go to Hub</button></div>`;
+            }
+
+            let result = {};
+            if (player.rating > opponent.rating) {
+                result = { winner: 'Player', message: `Your combined stats were too strong! You crushed the opponent and claimed VICTORY!`, color: 'text-green-600', buttonColor: 'bg-green-500 hover:bg-green-600' };
+            } else if (opponent.rating > player.rating) {
+                result = { winner: 'Opponent', message: `The opponent's superior stats overwhelmed you. Your champion has fallen.`, color: 'text-red-600', buttonColor: 'bg-red-500 hover:bg-red-600' };
+            } else {
+                result = { winner: 'Draw', message: `A perfect stalemate! The battle ends in a draw, with both champions exhausted.`, color: 'text-blue-600', buttonColor: 'bg-blue-500 hover:bg-blue-600' };
+            }
+
+            return `
+                <div class="flex flex-col items-center">
+                    <h2 class="text-3xl font-extrabold text-gray-800 mb-6">⚔️ Battle Results ⚔️</h2>
+                    
+                    <div class="flex flex-col lg:flex-row justify-center space-y-8 lg:space-y-0 lg:space-x-8 w-full">
+                        ${renderCharacterCard(player, false)}
+                        <div class="flex items-center justify-center p-6 text-4xl font-black text-gray-600">VS</div>
+                        ${renderCharacterCard(opponent, true)}
+                    </div>
+
+                    <!-- Battle Result -->
+                    <div class="mt-8 p-6 rounded-xl w-full max-w-lg shadow-2xl bg-white border-4 border-yellow-500 text-center">
+                        <h3 class="text-4xl font-black mb-3 ${result.color}">
+                            ${result.winner === 'Player' ? 'VICTORY!' : result.winner === 'Opponent' ? 'DEFEAT' : 'DRAW'}
+                        </h3>
+                        <p class="text-xl text-gray-700 font-medium mb-6">${result.message}</p>
+                        <button 
+                            onclick="resetGame()"
+                            class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-8 rounded-xl text-lg shadow-lg transition duration-150"
+                        >
+                            Go to Battle Hub
+                        </button>
+                    </div>
+                </div>
+            `;
+        };
+        
+        const renderHubView = () => {
+            const filteredLeaderboard = leaderboard.filter(card => card.id !== userId);
+            
+            const leaderboardHtml = filteredLeaderboard.length > 0 ? filteredLeaderboard.slice(0, 10).map((card, index) => {
+                const rank = index + 1;
+                const baseClass = 'leaderboard-item flex justify-between items-center p-4 rounded-xl shadow-md cursor-pointer transition duration-150 hover:shadow-lg hover:ring-2 ring-indigo-300';
+                
+                let rankClass = 'bg-gray-100';
+                if (rank === 1) rankClass = 'bg-yellow-200';
+                else if (rank === 2) rankClass = 'bg-gray-300';
+                else if (rank === 3) rankClass = 'bg-amber-100';
+
+                return `
+                    <div 
+                        class="${baseClass} ${rankClass} mb-2" 
+                        onclick="challengeOpponent(${JSON.stringify(card).replace(/"/g, '&quot;')}, '${card.id}')"
+                    >
+                        <div class="flex items-center space-x-4">
+                            <span class="text-2xl font-black w-8 text-center">${rank}</span>
+                            <div>
+                                <p class="font-bold text-gray-800">${card.race} (Rating: ${card.rating})</p>
+                                <p class="text-xs text-gray-500 truncate">Owner: ${card.id.substring(0, 8)}...</p>
+                            </div>
+                        </div>
+                        <span class="text-lg font-extrabold text-red-600">CHALLENGE</span>
+                    </div>
+                `;
+            }).join('') : `<p class="text-center text-gray-500 p-4 bg-gray-50 rounded-lg">No other champions found yet! Be the first to save a card.</p>`;
+
+            const challengeButton = filteredLeaderboard.length > 0 ? `
+                <button 
+                    onclick="challengeOpponent(${JSON.stringify(filteredLeaderboard[Math.floor(Math.random() * filteredLeaderboard.length)]).replace(/"/g, '&quot;')}, 'random')"
+                    class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-xl text-lg shadow-xl transition duration-150 mb-3"
+                >
+                    Challenge Random Player
+                </button>
+            ` : '';
+            
+            const botChallengeButton = `
+                <button 
+                    onclick="challengeBot()"
+                    class="w-full bg-pink-600 hover:bg-pink-700 text-white font-bold py-3 rounded-xl text-lg shadow-xl transition duration-150 mb-6"
+                >
+                    Challenge A Bot Champion
+                </button>
+            `;
+
+            return `
+                <div class="flex flex-col lg:flex-row gap-8">
+                    <!-- Leaderboard / Challenge Panel -->
+                    <div class="w-full lg:w-1/2">
+                        <h2 class="text-3xl font-extrabold text-gray-800 mb-6 border-b pb-2">⚔️ Global Battle Hub</h2>
+                        
+                        <div class="space-y-4">
+                            ${challengeButton}
+                            ${botChallengeButton}
+                            
+                            <button 
+                                onclick="resetCreation()"
+                                class="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-3 rounded-xl text-lg shadow-xl transition duration-150"
+                            >
+                                Spin New Champion
+                            </button>
+                        </div>
+
+                        <div class="mt-8">
+                            <h3 class="text-2xl font-bold text-gray-700 mb-4">🏆 Top Champions (Leaderboard)</h3>
+                            <div class="space-y-2">
+                                ${leaderboardHtml}
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Your Champion Panel -->
+                    <div class="w-full lg:w-1/2">
+                        <h2 class="text-3xl font-extrabold text-gray-800 mb-6 border-b pb-2">✨ Your Saved Champion</h2>
+                        ${savedChampion ? renderCharacterCard(savedChampion, false) : `
+                            <div class="p-6 bg-yellow-50 rounded-xl border border-yellow-300 text-center">
+                                <p class="text-lg font-semibold text-yellow-800">No Champion Saved Yet!</p>
+                                <p class="text-sm text-yellow-700 mt-2">Spin a character with a high Power Rating to save them and appear on the leaderboard.</p>
+                                <button onclick="resetCreation()" class="mt-4 bg-yellow-600 hover:bg-yellow-700 text-white font-bold py-2 px-6 rounded-lg text-sm">Start Spinning</button>
+                            </div>
+                        `}
+                        <div class="mt-6 p-4 bg-gray-50 rounded-lg text-sm">
+                            <p class="font-bold text-gray-700">Your User ID:</p>
+                            <p class="truncate text-gray-500">${userId}</p>
+                        </div>
+                    </div>
+                </div>
+            `;
+        };
+
+
+        const renderCreationView = () => {
+            const step = STEPS[currentStepIndex];
+
+            // Progress List HTML
+            const progressHtml = STEPS.map((s, index) => {
+                const isComplete = index < currentStepIndex;
+                const isCurrent = index === currentStepIndex;
+                const statusText = character[s.key] || (isComplete ? 'MISSING (Error)' : 'PENDING');
+                const textColor = isComplete ? 'text-green-600' : isCurrent ? 'text-indigo-600' : 'text-gray-400';
+                
+                return `
+                    <div class="flex justify-between items-center p-3 rounded-lg bg-gray-50 border border-gray-200">
+                        <span class="font-medium text-gray-600">${s.title.substring(s.title.indexOf('.') + 1).trim()}:</span>
+                        <span class="font-semibold ${textColor} truncate">
+                            ${statusText}
+                        </span>
+                    </div>
+                `;
+            }).join('');
+
+            return `
+                <div class="flex justify-between items-center mb-4">
+                    <h1 class="text-3xl sm:text-4xl font-extrabold text-gray-900">
+                        New Champion Creation
+                    </h1>
+                    <button 
+                        onclick="goToHub()" 
+                        class="text-sm px-4 py-2 bg-gray-200 hover:bg-gray-300 rounded-lg font-semibold transition"
+                    >
+                        Go to Hub
+                    </button>
+                </div>
+                
+                <p class="text-xl text-gray-600 mb-6 text-center">
+                    ${step.title}
+                </p>
+                
+                <!-- Spin Wheel Container -->
+                <div class="flex justify-center relative">
+                    <div class="pointer"></div>
+                    <canvas id="wheelCanvas" width="${WHEEL_SIZE}" height="${WHEEL_SIZE}" class="w-[300px] h-[300px] rounded-full border-8 border-gray-200 shadow-xl"></canvas>
+                </div>
+                
+                <button 
+                    id="spinButton"
+                    onclick="handleSpin()"
+                    class="w-full mt-6 py-3 rounded-xl font-bold text-lg uppercase transition duration-300 transform bg-red-600 hover:bg-red-700 text-white shadow-xl hover:scale-[1.01]"
+                >
+                    Spin for Attribute
+                </button>
+
+                <div class="mt-8 pt-6 border-t border-gray-200">
+                    <h3 class="text-xl font-semibold text-gray-700 mb-3">
+                        Character Progress (${currentStepIndex + 1} / ${STEPS.length})
+                    </h3>
+                    <div class="space-y-2">
+                        ${progressHtml}
+                    </div>
+                </div>
+            `;
+        };
+        
+        const renderCardView = () => `
+            <div class="flex flex-col items-center">
+                <h2 class="text-3xl font-extrabold text-gray-800 mb-4">✅ Champion Generated! (Rating: ${playerCard.rating})</h2>
+                <p class="text-xl text-gray-600 mb-8 text-center">
+                    This character is ready for battle. If this is your best card, it has been saved to the server!
+                </p>
+                
+                ${renderCharacterCard(playerCard, false)}
+                
+                <div class="flex flex-col sm:flex-row gap-4 mt-8 w-full max-w-sm">
+                    <button 
+                        onclick="goToHub()"
+                        class="flex-1 bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-8 rounded-xl text-lg shadow-lg transition duration-150"
+                    >
+                        Go to Battle Hub
+                    </button>
+                    <button 
+                        onclick="resetCreation()"
+                        class="flex-1 bg-red-500 hover:bg-red-600 text-white font-bold py-3 px-8 rounded-xl text-lg shadow-lg transition duration-150"
+                    >
+                        Spin Another
+                    </button>
+                </div>
+            </div>
+        `;
+
+        const renderLoading = () => `
+            <div class="flex flex-col items-center justify-center h-64">
+                <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-red-600 mb-4"></div>
+                <p class="text-lg font-semibold text-gray-700">Connecting to Battle Server...</p>
+                <p class="text-sm text-gray-500">Establishing user authentication and loading leaderboard.</p>
+            </div>
+        `;
+
+
+        // --- MAIN RENDER LOOP ---
+
+        const updateUI = () => {
+            const appContainer = document.getElementById('appContainer');
+            if (!appContainer) return;
+
+            // Clear old content
+            appContainer.innerHTML = '';
+            
+            let content = '';
+            if (gameState === 'loading') {
+                content = renderLoading();
+            } else if (gameState === 'creation') {
+                content = renderCreationView();
+            } else if (gameState === 'card_view') {
+                content = renderCardView();
+            } else if (gameState === 'hub') {
+                content = renderHubView();
+            } else if (gameState === 'battle') {
+                content = renderBattleArena();
+            }
+
+            appContainer.innerHTML = content;
+
+            // Redraw wheel if still in creation state
+            if (gameState === 'creation') {
+                drawWheel();
+            }
+        };
+
+        window.setupFirebase = setupFirebase; // Expose setup function globally
+        window.handleSpin = handleSpin;
+        window.resetCreation = resetCreation;
+        window.resetGame = resetGame;
+        window.goToHub = goToHub;
+        window.challengeOpponent = challengeOpponent;
+        window.challengeBot = challengeBot;
+
+    </script>
+</head>
+<body class="bg-gray-50 font-sans">
+    <div class="min-h-screen flex flex-col items-center p-4 sm:p-8">
+        <div id="appContainer" class="w-full max-w-4xl bg-white p-6 sm:p-8 rounded-3xl shadow-2xl">
+            <!-- Content will be injected here by updateUI() -->
+        </div>
+        
+        <!-- Attribution/Info Block -->
+        <div class="mt-10 p-4 bg-gray-800 text-white rounded-lg shadow-md max-w-4xl w-full text-sm text-center">
+            <p>MADE BY RAZI ENTERTAINMENT CORPORATION.</p>
+            <p>Your highest-rated champion is saved publicly and is automatically available to be challenged on the leaderboard.</p>
+        </div>
+    </div>
+    <script type="module">
+        // Start the Firebase setup when the page loads
+        window.onload = () => {
+            window.setupFirebase();
+        };
+    </script>
+</body>
+</html>
